@@ -6,6 +6,7 @@ const $ = (id) => document.getElementById(id),
       .replaceAll('"', "&quot;")
       .replaceAll(">", "&gt;");
 const paths = {
+  Invoices: "M5 3h14v18l-4-2-3 2-3-2-4 2z M8 8h8M8 12h8",
   Team: "M3 21v-3a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v3M14 6a4 4 0 1 1-8 0 4 4 0 1 1 8 0M18 5v6M15 8h6",
   Dashboard: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   Inventory: "M3 7l9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5M12 12v10M7 5l9 5",
@@ -397,6 +398,7 @@ function render() {
       "Inventory",
       ...(admin ? ["Suppliers", "Team"] : []),
       "Activity",
+      "Invoices",
     ]
       .map((k) => btn(k, "go('" + k + "')", k, k == page ? "active" : ""))
       .join("") +
@@ -405,6 +407,7 @@ function render() {
     btn("", "go('Inventory','Low stock')", "bell", "bare") +
     btn(esc(me.name.slice(0, 2).toUpperCase()), "settings()", "", "avatar") +
     "</div>";
+  if (page === "Invoices") return invoicePage();
   if (page == "Team" && admin) return teamPage();
   app.innerHTML =
     '<div class="hero row"><div><h1>' +
@@ -512,7 +515,7 @@ function modal(title, fields, fn, action = "Save changes") {
   dlg.querySelector("form").onsubmit = (e) => {
     e.preventDefault();
     let o = Object.fromEntries(new FormData(e.target));
-    for (let k in o) o[k] = o[k].trim();
+    for (let k in o) if (typeof o[k] === "string") o[k] = o[k].trim();
     if (fn) fn(o);
   };
   dlg.showModal();
@@ -660,6 +663,7 @@ function move(id) {
       const dayValue = parseDay(o.date);
       if (dayValue == null)
         return (err.textContent = "Choose today or an earlier date.");
+      if (o.type === "Sale") return saleForm(a.id, n, dayValue);
       perform(
         () => cloud.movement(a, o.type, n, dayValue),
         "Stock movement recorded",
@@ -667,6 +671,12 @@ function move(id) {
     },
     "Confirm movement",
   );
+  const f = dlg.querySelector("form");
+  f.elements.type.onchange = () =>
+    (f.querySelector(".primary").textContent =
+      f.elements.type.value === "Sale"
+        ? "Continue to invoice"
+        : "Confirm movement");
 }
 function csv() {
   if (page === "Activity" && !selectedLogs().length)
@@ -833,7 +843,11 @@ function settings() {
       esc(current.email) +
       " · " +
       me.role +
-      '</p><br><button type="button" onclick="logout()">Sign out</button>',
+      "</p><br>" +
+      (admin
+        ? '<button type="button" onclick="businessSettings()">Business settings</button> '
+        : "") +
+      '<button type="button" onclick="logout()">Sign out</button>',
   );
 }
 async function resetLink() {
@@ -994,7 +1008,7 @@ function receive(next) {
     queued = next;
     return;
   }
-  if (dlg.open) {
+  if (dlg.open && !dlg.querySelector("#invoiceActions")) {
     dlg.close();
     notice("Inventory changed. Review the new values.");
   }
@@ -1050,8 +1064,11 @@ async function perform(action, msg) {
   head.inert = app.inert = true;
   notice("Syncing…");
   try {
-    await action();
-    if (id === session) notice(msg);
+    const result = await action();
+    if (id === session) {
+      notice(msg);
+      return result;
+    }
   } catch (e) {
     if (id === session)
       notice(
@@ -1120,14 +1137,22 @@ function editDate(i) {
       dateField(row.day ?? row.time) +
       "<p>Recorded " +
       savedTime(row.time) +
-      " IST. This changes reporting dates only. Stock stays the same.</p>",
+      " IST. " +
+      (row.group ? "Applies to the entire invoice. " : "") +
+      "This changes reporting dates only. Stock stays the same.</p>",
     (o) => {
       const dayValue = parseDay(o.date);
       if (dayValue == null)
         return (err.textContent = "Choose today or an earlier date.");
       if (dayKey(row.day ?? row.time) === o.date) return dlg.close();
       perform(
-        () => cloud.changeDate(row, dayValue, revision),
+        () =>
+          row.group
+            ? cloud.dateGroup(
+                db.logs.filter((l) => l.group === row.group),
+                dayValue,
+              )
+            : cloud.changeDate(row, dayValue, revision),
         "Transaction date updated",
       );
     },
@@ -1220,4 +1245,332 @@ function toggleTheme(b) {
   } catch {}
   b.outerHTML = themeButton();
   document.querySelector(".themeBtn").focus();
+}
+
+const businessProfile = () => ({
+  brand: "Stockroom",
+  address: "",
+  gstin: "",
+  logo: "",
+  ...db.business,
+});
+const validLogo = (s) =>
+  typeof s === "string" && /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(s);
+function businessSettings() {
+  if (!admin) return;
+  const p = businessProfile();
+  modal(
+    "Business settings",
+    field("Business name", "brand", p.brand) +
+      `<label>Address<input name="address" maxlength="180" value="${esc(p.address)}"></label>
+ <label>GSTIN (optional)<input name="gstin" pattern="[A-Za-z0-9]{15}" maxlength="15" value="${esc(p.gstin)}"></label>
+ <label>Logo · PNG or JPEG<input id="logoFile" type="file" accept="image/png,image/jpeg"></label>
+ <img width="64" id="logoPreview" alt="Business logo" ${validLogo(p.logo) ? 'src="' + p.logo + '"' : "hidden"}>
+ <button type="button" id="clearLogo">Remove logo</button><p>Changes apply to new invoices.</p>`,
+    (o) => {
+      if (!o.brand) return ($("err").textContent = "Enter a business name.");
+      perform(
+        () =>
+          cloud.business({ ...o, gstin: o.gstin.toUpperCase(), logo: p.logo }),
+        "Business settings saved",
+      );
+    },
+  );
+  const img = $("logoPreview"),
+    file = $("logoFile"),
+    button = dlg.querySelector("form .primary");
+  $("clearLogo").onclick = () => {
+    file.value = p.logo = "";
+    img.hidden = true;
+  };
+  file.onchange = async () => {
+    const f = file.files[0];
+    if (!f) return;
+    button.disabled = $("clearLogo").disabled = true;
+    try {
+      if (f.size > 5000000 || !["image/jpeg", "image/png"].includes(f.type))
+        throw Error();
+      const im = await createImageBitmap(f),
+        c = document.createElement("canvas"),
+        ctx = c.getContext("2d");
+      c.width = c.height = 144;
+      ctx.fillStyle = "white";
+      ctx.fillRect(0, 0, 144, 144);
+      const r = 144 / Math.max(im.width, im.height),
+        w = r * im.width,
+        h = r * im.height;
+      ctx.drawImage(im, (144 - w) / 2, (144 - h) / 2, w, h);
+      im.close();
+      const logo = c.toDataURL("image/jpeg", 0.78);
+      if (logo.length > 30000) throw Error();
+      img.src = p.logo = logo;
+      img.hidden = false;
+      button.form.querySelector("#err").textContent = "";
+    } catch {
+      button.form.querySelector("#err").textContent =
+        "Choose a smaller PNG or JPEG under 5 MB.";
+      file.value = "";
+    } finally {
+      button.disabled = false;
+      file.closest("form").querySelector("#clearLogo").disabled = false;
+    }
+  };
+}
+const inr = (n) =>
+  "₹" +
+  (n / 100).toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+function totals(lines, discount, gst) {
+  const subtotal = sum(lines, (a) => a.qty * Math.round(a.price * 100)),
+    net = subtotal - discount;
+  if (
+    !Number.isSafeInteger(subtotal) ||
+    subtotal > 1e12 ||
+    discount < 0 ||
+    net < 0 ||
+    !Number.isInteger(discount) ||
+    !Number.isInteger(gst) ||
+    gst < 0 ||
+    gst > 10000
+  )
+    throw Error("Check the discount, tax and invoice amount.");
+  const tax = Number((BigInt(net) * BigInt(gst) + 5000n) / 10000n);
+  return { subtotal, discount, gst, tax, grand: net + tax };
+}
+function saleForm(id, qty = 1, day = Date.now()) {
+  if (!db.p.some((p) => p.q > 0)) return notice("No products in stock.");
+  modal(
+    "New sales invoice",
+    `<p>Up to 4 products · Rates before GST</p><div id="cart"></div><button id="addLine" type="button">+ Add product</button>
+ ${dateField(day)}<div class="pair"><label>Customer<input name="customer" maxlength="60" placeholder="Walk-in"></label>
+ <label>Mobile<input type="tel" name="phone" pattern="[+]?[0-9]{10,15}" maxlength="16" placeholder="10 digits"></label></div>
+ <div class="pair"><label>Discount (₹)<input name="discount" type="number" min="0" step=".01" value="0" ${admin ? "" : "readonly"}></label>
+ <label>GST (%)<input name="gst" type="number" min="0" max="100" step=".01" value="0"></label></div>
+ <section id="quote" aria-live="polite"></section>`,
+    async (o) => {
+      let data;
+      try {
+        data = calculate();
+      } catch (e) {
+        return ($("err").textContent = e.message);
+      }
+      const d = parseDay(o.date);
+      if (d == null) return ($("err").textContent = "Choose today or earlier.");
+      const { lines, t } = data,
+        bill = {
+          customer: o.customer || "Walk-in",
+          phone: o.phone,
+          gst: t.gst,
+          seller: businessProfile(),
+        };
+      let left = t.discount;
+      for (const a of lines) {
+        a.discount = Math.min(left, a.qty * Math.round(a.price * 100));
+        left -= a.discount;
+      }
+      const ids = await perform(
+        () => cloud.checkout(lines, d, bill),
+        "Sale recorded",
+      );
+      if (ids && db)
+        showBill({
+          ...bill,
+          day: d,
+          lines: lines.slice().sort((a, b) => a.sku.localeCompare(b.sku)),
+          t,
+          number: billNo(ids),
+        });
+    },
+    "Save sale & create invoice",
+  );
+  const form = dlg.querySelector("form"),
+    cart = $("cart");
+  function calculate() {
+    const used = new Set();
+    const lines = Array.from(cart.children, (row) => {
+      const a = db.p.find((p) => p.id == row.querySelector("select").value);
+      const [count, rate] = row.querySelectorAll("input"),
+        qty = +count.value,
+        price = +rate.value;
+      if (!a || qty < 1 || !Number.isInteger(qty) || qty > a.q)
+        throw Error("Check available units.");
+      if (used.has(a.id)) throw Error("Combine units of the same product.");
+      used.add(a.id);
+      return {
+        id: a.id,
+        sku: a.sku,
+        name: a.name,
+        original: a.price,
+        qty,
+        price,
+      };
+    });
+    return {
+      lines,
+      t: totals(
+        lines,
+        Math.round(+form.elements.discount.value * 100),
+        Math.round(+form.elements.gst.value * 100),
+      ),
+    };
+  }
+  function refresh() {
+    $("addLine").disabled =
+      cart.children.length >= Math.min(4, db.p.filter((a) => a.q > 0).length);
+    try {
+      $("quote").innerHTML = summaryHTML(calculate().t);
+      $("err").textContent = "";
+    } catch (e) {
+      $("quote").textContent = e.message;
+    }
+  }
+  function add(pid, n) {
+    const opts = db.p.filter((a) => a.q > 0),
+      row = document.createElement("section");
+    row.innerHTML =
+      select(
+        "Product",
+        "product",
+        opts.map((a) => [a.id, a.name + " · " + a.sku + " (" + a.q + " left)"]),
+        pid,
+      ) +
+      `<div class="pair"><label>Units<input type="number" required min="1" value="${n}"></label><label>Rate (₹)<input type="number" required min="0" step=".01" max="10000000" ${admin ? "" : "readonly"}></label></div>` +
+      (cart.children.length ? '<button type="button">Remove</button>' : "");
+    cart.append(row);
+    const sel = row.querySelector("select");
+    sel.onchange = () => {
+      const a = opts.find((a) => a.id == sel.value),
+        [q, r] = row.querySelectorAll("input");
+      r.value = a.price;
+      q.max = a.q;
+      refresh();
+    };
+    if (row.querySelector("button"))
+      row.querySelector("button").onclick = () => {
+        row.remove();
+        refresh();
+      };
+    sel.onchange();
+  }
+  $("addLine").onclick = () =>
+    add(
+      db.p.find(
+        (a) =>
+          a.q > 0 &&
+          ![...cart.querySelectorAll("select")].some((s) => s.value == a.id),
+      )?.id,
+      1,
+    );
+  form.oninput = refresh;
+  add(id, qty);
+}
+function summaryHTML(t) {
+  return [
+    ["Subtotal", t.subtotal],
+    ["Discount", -t.discount],
+    ["GST " + t.gst / 100 + "%", t.tax],
+    ["Grand total", t.grand],
+  ]
+    .map(([k, v]) => `<div class="row"><span>${k}</span><b>${inr(v)}</b></div>`)
+    .join("");
+}
+const billNo = (ids) => "INV-" + ids.slice().sort()[0].slice(0, 12);
+function historyBills() {
+  const groups = new Map();
+  for (const a of db.logs.filter((l) => l.bill && l.group)) {
+    if (!groups.has(a.group)) groups.set(a.group, []);
+    groups.get(a.group).push(a);
+  }
+  return [...groups.values()].map((lines) => {
+    lines.sort((a, b) => a.sku.localeCompare(b.sku));
+    const a = lines[0];
+    return {
+      ...a.bill,
+      day: a.day,
+      number: billNo(lines.map((l) => l.key)),
+      lines,
+      t: totals(
+        lines,
+        sum(lines, (l) => l.bill.discount),
+        a.bill.gst,
+      ),
+    };
+  });
+}
+function invoicePage() {
+  const bills = historyBills();
+  app.innerHTML = `<div class="hero row"><div><h1>Invoices</h1><p>${admin ? "All team invoices" : "Your invoices"} · New sales only</p></div>
+ <div class="flex">${admin ? btn("Business settings", "businessSettings()") : ""}${btn("New sale", "saleForm()", "add", "primary")}</div></div>
+ <article><input id="billSearch" type="search" placeholder="Invoice, customer or mobile" aria-label="Find invoice"><div id="bills"></div></article>`;
+  const search = $("billSearch");
+  search.oninput = () => {
+    const list = bills.filter((b) =>
+      [b.customer, b.phone, b.number]
+        .join(" ")
+        .toLowerCase()
+        .includes(search.value.trim().toLowerCase()),
+    );
+    $("bills").innerHTML =
+      list
+        .map(
+          (b) =>
+            `<button class="billRow"><span>${esc(b.customer)}<small>${esc(b.number)} · ${date(b.day)}</small></span><b>${inr(b.t.grand)} ›</b></button>`,
+        )
+        .join("") ||
+      "<p>No matching invoices. Save a new sale to create one.</p>";
+    [...$("bills").children].forEach((el, i) => {
+      if (list[i]) el.onclick = () => showBill(list[i]);
+    });
+  };
+  search.oninput();
+}
+function showBill(b) {
+  const p = b.seller;
+  modal(
+    "Sales invoice",
+    `<div class="paper">${validLogo(p.logo) ? '<img width="54" src="' + p.logo + '">' : ""}<h2>${esc(p.brand)}</h2><p>${esc(p.address)} ${p.gstin ? " · GSTIN " + esc(p.gstin) : ""}</p>
+ <div class="row"><b>${esc(b.number)}</b>${date(b.day)}</div><p>Bill to · ${esc(b.customer)} ${esc(b.phone)}</p>
+ ${b.lines.map((l) => `<div class="row"><span>${esc(l.name)}<small>${l.qty} × ${inr(Math.round(l.price * 100))}</small></span>${inr(l.qty * Math.round(l.price * 100))}</div>`).join("")}
+ <section>${summaryHTML(b.t)}</section></div>
+ <div id="invoiceActions"><button type="button" id="pdfSave">Download PDF</button><button type="button" onclick="window.print()">Print</button><button type="button" id="whats">Share on WhatsApp</button></div>`,
+  );
+  $("pdfSave").onclick = () => makePDF(b).save(b.number + ".pdf");
+  $("whats").onclick = async () => {
+    const pdf = makePDF(b),
+      files = [
+        new File([pdf.output("blob")], b.number + ".pdf", {
+          type: "application/pdf",
+        }),
+      ];
+    if (navigator.canShare?.({ files })) {
+      try {
+        await navigator.share({ files, title: b.number });
+        return;
+      } catch (e) {
+        if (e.name === "AbortError") return;
+      }
+    }
+    const digits = b.phone.replace(/\D/g, ""),
+      msg = [
+        p.brand,
+        b.number,
+        date(b.day),
+        ...b.lines.map((a) => a.name + " × " + a.qty),
+        "Total " + inr(b.t.grand),
+      ].join("\n");
+    $("err").textContent =
+      "PDF downloaded. Attach it to the WhatsApp draft manually.";
+    pdf.save(b.number + ".pdf");
+    window.open(
+      "https://wa.me/" +
+        (digits.length === 10 ? "91" : "") +
+        digits +
+        "?text=" +
+        encodeURIComponent(msg),
+      "_blank",
+      "noopener,noreferrer",
+    );
+  };
 }

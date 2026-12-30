@@ -39,6 +39,16 @@ service cloud.firestore {
     allow delete: if admin() && resource.data.q==0;
     allow update: if (admin() && request.resource.data.q==resource.data.q) || (active() && movement());
   }
+  function profile(p){
+    return p.keys().hasOnly(['brand','address','gstin','logo']) &&
+     p.brand is string && p.brand.size()>0 && p.brand.size()<=60 &&
+     p.address is string && p.address.size()<=180 && p.gstin is string && p.gstin.size()<=15 &&
+     p.logo is string && p.logo.size()<=30000;
+  }
+  match /settings/business {
+    allow get: if active();
+    allow create, update: if admin() && profile(request.resource.data);
+  }
   match /events/{eid} {
     allow read: if signed() && (admin() || (active() && resource.data.uid==request.auth.uid));
     function validDate(){
@@ -48,15 +58,23 @@ service cloud.firestore {
     allow update: if admin() && validDate() &&
      request.resource.data.diff(resource.data).affectedKeys().hasOnly(['day','editedBy','editedAt']) &&
      request.resource.data.editedAt==request.time && request.resource.data.editedBy==request.auth.token.email;
+    function billing(e){
+      let b=e.bill;
+      return e.type=='Sale' && b.keys().hasOnly(['customer','phone','seller','gst','discount']) &&
+       b.customer is string && b.customer.size()<=60 && b.phone is string && b.phone.size()<=16 &&
+       b.gst is int && b.gst>=0 && b.gst<=10000 && profile(b.seller) &&
+       b.discount is int && b.discount>=0 && b.discount<=math.round(e.qty*e.price*100) &&
+       (b.discount==0 || admin());
+    }
     function validEvent(){
       let e=request.resource.data;
       let path=/databases/$(database)/documents/items/$(e.item);
       let before=get(path).data;
       let after=getAfter(path).data;
-      return e.keys().hasOnly(['uid','time','item','qty','type','price','sku','name','actor','day']) && (!('day' in e) || validDate()) &&
+      return e.keys().hasOnly(['uid','time','item','qty','type','price','sku','name','actor','day','bill']) && (!('bill' in e) || billing(e)) && (!('day' in e) || validDate()) &&
        e.uid==request.auth.uid && e.actor==request.auth.token.email && e.time==request.time &&
        e.qty is int && e.qty>0 && e.qty<=10000000 && e.type in ['Sale','Stock in','Stock out'] &&
-       e.name==before.name && e.price==before.price && e.sku==before.sku &&
+       e.name==before.name && (e.price==before.price || (admin() && e.type=="Sale" && "bill" in e && e.price is number && e.price>=0 && e.price<=10000000)) && e.sku==before.sku &&
        after.last==eid && after.q>=0 && after.q==before.q+(e.type=='Stock in'?e.qty:-e.qty);
     }
     allow create: if active() && validEvent();

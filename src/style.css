@@ -585,3 +585,105 @@ header:has(> .themeBtn) {
     min-width: 110px;
   }
 }
+.pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.pair label {
+  margin: 5px 0 12px;
+  min-width: 0;
+}
+#cart section,
+.paper section,
+#quote {
+  border-top: 1px solid var(--line);
+  padding: 10px 0;
+}
+#cart label {
+  margin-top: 4px;
+}
+.paper,
+.billRow {
+  overflow-wrap: anywhere;
+}
+.paper .row,
+#quote .row {
+  margin: 10px 0;
+}
+.paper small,
+.billRow small {
+  display: block;
+  opacity: 0.7;
+  margin-top: 5px;
+}
+.paper section .row:last-child,
+#quote .row:last-child {
+  font-size: 18px;
+  color: var(--accent);
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.billRow {
+  width: 100%;
+  justify-content: space-between;
+  text-align: left;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  padding: 16px 0;
+}
+#billSearch {
+  width: min(340px, 100%);
+  margin-bottom: 20px;
+}
+#invoiceActions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#pdfSave {
+  background: var(--accent);
+  color: white;
+}
+dialog:has(#cart),
+dialog:has(.paper) {
+  width: min(520px, 96vw);
+  max-height: 92dvh;
+  overflow: auto;
+}
+@media print {
+  body:has(.paper)
+    :is(header, main, #toast, #invoiceActions, #err, dialog > .row) {
+    display: none !important;
+  }
+  body:has(.paper),
+  dialog:has(.paper) {
+    background: white !important;
+    color: black !important;
+    position: static;
+    width: 100%;
+    max-width: none;
+    max-height: none;
+    overflow: visible;
+    border: none;
+    box-shadow: none;
+  }
+  dialog::backdrop {
+    background: white;
+    backdrop-filter: none;
+  }
+}
+.billRow span {
+  white-space: normal;
+  min-width: 0;
+}
+.hero .flex {
+  flex-wrap: wrap;
+}
+nav {
+  overflow: auto;
+}
+.paper .row span {
+  min-width: 0;
+}

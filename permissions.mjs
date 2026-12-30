@@ -109,6 +109,41 @@ try {
   await deny(getDoc(doc(other, "events/sale")));
   await ok(getDocs(collection(admin, "events")));
   await deny(updateDoc(doc(staff, "events/sale"), { qty: 4 }));
+  const seller = { brand: "Shop", address: "", gstin: "", logo: "" };
+  const bill = { seller, gst: 1800, discount: 0, customer: "Test", phone: "" };
+  await deny(setDoc(doc(staff, "settings/business"), seller));
+  await ok(setDoc(doc(admin, "settings/business"), seller));
+  await ok(getDoc(doc(staff, "settings/business")));
+  await deny(move("discount", 1, { bill: { ...bill, discount: 50 } }));
+  await deny(move("repriced", 1, { bill, price: 12 }));
+  await ok(move("invoice", 1, { bill, day: date }));
+  await deny(getDoc(doc(other, "events/invoice")));
+  const batch = writeBatch(admin);
+  for (let i = 2; i <= 5; i++) {
+    await setDoc(doc(admin, "items/" + i), item);
+    batch.update(doc(admin, "items/" + i), { q: 4, last: "line" + i });
+    batch.set(doc(admin, "events/line" + i), {
+      item: String(i),
+      type: "Sale",
+      qty: 1,
+      price: 18.5,
+      name: "Tea",
+      sku: "A",
+      time: serverTimestamp(),
+      day: date,
+      actor: "admin@example.com",
+      uid: "admin",
+      bill: { ...bill, discount: 100 },
+    });
+  }
+  await ok(batch.commit());
+  const stamps = await Promise.all(
+    [2, 3, 4, 5].map(
+      async (i) => (await getDoc(doc(admin, "events/line" + i))).data().time,
+    ),
+  );
+  if (!stamps.every((t) => t.isEqual(stamps[0])))
+    throw Error("Bad invoice grouping");
   await ok(updateDoc(doc(admin, "team/staff"), { active: false }));
   await deny(getDocs(collection(staff, "items")));
   await deny(move("blocked", 1));

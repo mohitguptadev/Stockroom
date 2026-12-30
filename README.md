@@ -1,22 +1,3 @@
-# Activity update
-Stock in appears under Purchases. Sales and purchases can be recorded with a transaction date (IST). Owners and admins can correct the date from Activity without changing stock or original recording time. Activity CSV respects the current filters. Theme preferences are stored per browser. Rules are already published for Stockroom. If moving to another Firebase project deploy the bundled rules first.
-Do not upload .env.local to GitHub.
-
-# Quick start
-
-Extract the ZIP and open the Stockroom folder in VS Code. Use Node.js 22 or newer and Python 3.
-
-```sh
-npm ci
-npm test
-node --env-file=.env.local build.mjs
-python -m http.server 8000 --bind 127.0.0.1 --directory dist
-```
-
-On macOS or Linux use python3 if needed. Visit http://127.0.0.1:8000 and use your existing Stockroom login. The included .env.local contains the Firebase web client configuration for the LIVE project. Any changes to inventory or team membership affect the live workspace. Use a separate Firebase project for experiments. No passwords, private keys or inventory data are included.
-
-For Vercel, keep the existing FIREBASE_WEB_CONFIG environment variable and use npm run build. No need to recreate the database or republish rules for local use.
-
 # Stockroom Team
 Deployed at https://stockroom-cloud.vercel.app/
 
@@ -32,3 +13,8 @@ Items hold public-to-team fields and current quantities. The private catalog hol
 ## Development
 Use Node 22+, npm ci, npm test. Set FIREBASE_WEB_CONFIG to the Firebase web configuration JSON for your project and run npm run build. Vercel serves dist. No account secrets are included. Use the dedicated project with Email/Password enabled and deploy firestore.rules separately. Do not replace unrelated database rules.
 Run permissions.mjs only against an isolated local Firestore emulator at 127.0.0.1:8190. The tests clear the demo-stockroom emulator data. Start the emulator with project ID demo-stockroom, then run node permissions.mjs from this folder.
+
+## Invoices
+Use Invoices → Business settings as Owner/Admin to set the seller, optional GSTIN and logo. Save a sale via Invoices → New sale or Update stock → Sale. Each checkout supports up to four distinct items. Prices are before GST. Only administrators can override rates or give a fixed discount. Revenue excludes tax and includes discounts. For product reporting the discount is applied to lines in entry order until exhausted. GST is one optional rate on the discounted subtotal, rounded to paise. This is a basic sales invoice, without statutory tax filing or e-invoicing integrations.
+Invoice history groups sale events by user and server commit timestamp. Each line stores a snapshot of customer and business details. Only the seller and admins can read a sale. Activity date edits apply to all lines. Older unbilled movements stay in Activity. Use the share sheet to send PDFs on supported devices. Otherwise attach the downloaded PDF manually to the WhatsApp draft.
+The Stockroom deployment already has the included Firebase rules. Keep FIREBASE_WEB_CONFIG in the existing Vercel environment. This source archive excludes .env.local and generated files. Deploy the contents of the Stockroom directory at the repository root.

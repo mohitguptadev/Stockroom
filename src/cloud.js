@@ -82,6 +82,7 @@ function watch(user, roleChanged, receive, fail) {
     if (closed || generation !== g) return;
     const data = {},
       sources = {
+        business: ref("settings", "business"),
         products: collection(store, "items"),
         events: admin
           ? collection(store, "events")
@@ -99,9 +100,11 @@ function watch(user, roleChanged, receive, fail) {
           (s) => {
             if (g !== generation) return;
             data[key] =
-              key === "meta"
-                ? s.data()
-                : s.docs.map((d) => ({ ...d.data(), key: d.id }));
+              key === "business"
+                ? s.data() || {}
+                : key === "meta"
+                  ? s.data()
+                  : s.docs.map((d) => ({ ...d.data(), key: d.id }));
             if (!Object.keys(sources).every((k) => data[k])) return;
             const meta = data.meta || { logs: [], s: [], p: [], revision: 0 };
             const products = data.products
@@ -110,9 +113,17 @@ function watch(user, roleChanged, receive, fail) {
             const logs = data.events
               .map((l) => ({
                 ...l,
+                group: l.bill
+                  ? [l.uid, l.time.seconds, l.time.nanoseconds].join("/")
+                  : null,
                 time: l.time.toMillis(),
                 editedAt: l.editedAt?.toMillis() || null,
-                total: l.type === "Sale" ? l.qty * l.price : null,
+                total:
+                  l.type === "Sale"
+                    ? (Math.round(l.price * 100) * l.qty -
+                        (l.bill?.discount || 0)) /
+                      100
+                    : null,
               }))
               .concat(meta.logs.map((l, i) => ({ ...l, legacyIndex: i })))
               .sort(
@@ -121,6 +132,7 @@ function watch(user, roleChanged, receive, fail) {
               );
             receive({
               ...meta,
+              business: data.business,
               p: products,
               logs,
               people: data.people || [],
@@ -265,7 +277,57 @@ async function changeDate(row, day, revision) {
     }
   });
 }
+async function checkout(lines, day, bill) {
+  const user = auth.currentUser;
+  const refs = lines.map((a) => ref("items", a.id));
+  const events = lines.map(() => doc(collection(store, "events")));
+  await runTransaction(store, async (tx) => {
+    const docs = await Promise.all(refs.map((r) => tx.get(r)));
+    docs.forEach((snap, i) => {
+      const item = snap.data(),
+        a = lines[i];
+      if (
+        !item ||
+        item.sku !== a.sku ||
+        item.price !== a.original ||
+        item.name !== a.name
+      )
+        throw Error("conflict");
+      if (item.q < a.qty) throw Error("stock");
+      tx.update(refs[i], { q: item.q - a.qty, last: events[i].id });
+      tx.set(events[i], {
+        uid: user.uid,
+        actor: user.email,
+        item: refs[i].id,
+        name: item.name,
+        sku: item.sku,
+        price: a.price,
+        type: "Sale",
+        qty: a.qty,
+        day,
+        time: serverTimestamp(),
+        bill: { ...bill, discount: a.discount },
+      });
+    });
+  });
+  return events.map((e) => e.id);
+}
 window.cloud = {
+  checkout,
+  business: (p) => setDoc(ref("settings", "business"), p),
+  dateGroup: (rows, day) =>
+    runTransaction(store, async (tx) => {
+      const refs = rows.map((l) => ref("events", l.key));
+      const snaps = await Promise.all(refs.map((r) => tx.get(r)));
+      if (snaps.some((s, i) => s.data().day !== rows[i].day))
+        throw Error("conflict");
+      for (const r of refs)
+        tx.update(r, {
+          day,
+          editedBy: auth.currentUser.email,
+          editedAt: serverTimestamp(),
+        });
+    }),
   changeDate,
   observe: (fn) => onAuthStateChanged(auth, fn),
   login: async (email, pw) => {

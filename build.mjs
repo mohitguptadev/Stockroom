@@ -7,6 +7,12 @@ const web = Object.fromEntries(
   ["apiKey", "appId", "projectId", "authDomain"].map((k) => [k, cfg[k]]),
 );
 await mkdir("dist", { recursive: true });
+await build({
+  entryPoints: ["src/pdf.js"],
+  bundle: true,
+  minify: true,
+  outfile: "dist/pdf.js",
+});
 await writeFile("src/config.json", JSON.stringify(web));
 await build({
   entryPoints: ["src/cloud.js"],

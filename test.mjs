@@ -6,6 +6,7 @@ const ctx = vm.createContext({
   window: {},
   err: {},
   head: {},
+  dlg: { querySelector: () => ({ elements: { type: {} } }) },
   app: {},
   structuredClone,
   document: { getElementById: () => ({}) },
@@ -52,4 +53,12 @@ test("date range and purchases include original entries and use IST", () => {
   assert.equal(run('parseDay("2999-01-01")'), null);
   assert.equal(run('parseDay("2025-02-30")'), null);
   assert.equal(run("series(1)[0].y"), 0);
+});
+test("invoice uses paise, applying GST after discount", () => {
+  assert.equal(
+    run("totals([{price:500,qty:2},{price:300,qty:3}],10000,1800).grand"),
+    212400,
+  );
+  assert.equal(run("totals([{price:1.25,qty:1}],0,1800).tax"), 23);
+  assert.throws(() => run("totals([{price:2,qty:1}],201,0)"));
 });
