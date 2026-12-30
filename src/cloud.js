@@ -1,0 +1,251 @@
+import { initializeApp } from "firebase/app";
+import {
+  getAuth,
+  signInWithEmailAndPassword,
+  onAuthStateChanged,
+  signOut,
+  browserSessionPersistence,
+  setPersistence,
+  createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
+  inMemoryPersistence,
+} from "firebase/auth";
+import {
+  getFirestore,
+  doc,
+  onSnapshot,
+  runTransaction,
+  collection,
+  query,
+  where,
+  serverTimestamp,
+  getDocFromServer,
+  setDoc,
+  updateDoc,
+  deleteDoc,
+} from "firebase/firestore";
+import config from "./config.json";
+const app = initializeApp(config),
+  auth = getAuth(app),
+  store = getFirestore(app);
+const secondary = getAuth(initializeApp(config, "enrolment"));
+const ref = (k, id) => doc(store, k, String(id)),
+  catalog = ref("private", "catalog"),
+  legacy = ref("workspaces", "main");
+const visible = ({ id, name, sku, cat, price, q, min }) => ({
+  id,
+  name,
+  sku,
+  cat,
+  price,
+  q,
+  min,
+});
+async function migrate() {
+  if ((await getDocFromServer(catalog)).exists()) return;
+  await runTransaction(store, async (tx) => {
+    if ((await tx.get(catalog)).exists()) return;
+    const prior = (await tx.get(legacy)).data();
+    if (!prior) throw Error("No prior inventory");
+    for (const item of prior.p) tx.set(ref("items", item.id), visible(item));
+    tx.set(catalog, { ...prior, revision: 1 });
+  });
+}
+function watch(user, roleChanged, receive, fail) {
+  let stop = [],
+    generation = 0,
+    closed = false;
+  const clear = () => {
+    generation++;
+    stop.splice(0).forEach((fn) => fn());
+  };
+  const bad = (e) => {
+    if (!closed) fail(e);
+  };
+  const subscribe = (target, cb, err) =>
+    onSnapshot(
+      target,
+      { includeMetadataChanges: true },
+      (s) => {
+        if (!closed && !s.metadata.fromCache && !s.metadata.hasPendingWrites)
+          cb(s);
+      },
+      err,
+    );
+  const start = async (m) => {
+    clear();
+    const g = generation;
+    roleChanged(m);
+    if (!m?.active) return;
+    const admin = m.role !== "Staff";
+    if (m.role === "Owner") await migrate();
+    if (closed || generation !== g) return;
+    const data = {},
+      sources = {
+        products: collection(store, "items"),
+        events: admin
+          ? collection(store, "events")
+          : query(collection(store, "events"), where("uid", "==", user.uid)),
+      };
+    if (admin)
+      Object.assign(sources, {
+        meta: catalog,
+        people: collection(store, "team"),
+      });
+    for (const [key, target] of Object.entries(sources))
+      stop.push(
+        subscribe(
+          target,
+          (s) => {
+            if (g !== generation) return;
+            data[key] =
+              key === "meta"
+                ? s.data()
+                : s.docs.map((d) => ({ ...d.data(), key: d.id }));
+            if (!Object.keys(sources).every((k) => data[k])) return;
+            const meta = data.meta || { logs: [], s: [], p: [], revision: 0 };
+            const products = data.products
+              .map((a) => ({ ...meta.p.find((b) => b.id === a.id), ...a }))
+              .sort((a, b) => a.id - b.id);
+            const logs = data.events
+              .map((l) => ({
+                ...l,
+                time: l.time.toMillis(),
+                total: l.type === "Sale" ? l.qty * l.price : null,
+              }))
+              .concat(meta.logs)
+              .sort((a, b) => b.time - a.time);
+            receive({
+              ...meta,
+              p: products,
+              logs,
+              people: data.people || [],
+              history: meta.logs,
+            });
+          },
+          (e) => {
+            if (g === generation) bad(e);
+          },
+        ),
+      );
+  };
+  let off;
+  getDocFromServer(ref("admins", user.uid))
+    .then((s) => {
+      if (closed) return;
+      if (s.exists()) return start({ role: "Owner", name: "MG", active: true });
+      off = subscribe(
+        ref("team", user.uid),
+        (s) => start(s.data()).catch(bad),
+        bad,
+      );
+    })
+    .catch(bad);
+  return () => {
+    closed = true;
+    off?.();
+    clear();
+  };
+}
+async function write(state, previous) {
+  const { revision, p, s, next, demo, logs } = state;
+  await runTransaction(store, async (tx) => {
+    const old = (await tx.get(catalog)).data();
+    if (old.revision !== revision) throw Error("conflict");
+    const changed = p.filter(
+      (a) =>
+        !previous.p.some(
+          (b) => a.id === b.id && JSON.stringify(a) === JSON.stringify(b),
+        ),
+    );
+    const removed = previous.p.filter((a) => !p.some((b) => a.id === b.id));
+    const updates = [];
+    for (const a of changed) {
+      const r = ref("items", a.id),
+        live = (await tx.get(r)).data();
+      updates.push([
+        r,
+        live ? { ...live, ...visible(a), q: live.q } : visible(a),
+      ]);
+    }
+    for (const a of removed) tx.delete(ref("items", a.id));
+    for (const [r, v] of updates) tx.set(r, v);
+    const openings = logs
+      .slice(0, logs.length - previous.logs.length)
+      .map((l) => ({
+        ...l,
+        uid: auth.currentUser.uid,
+        actor: auth.currentUser.email,
+      }));
+    tx.set(catalog, {
+      revision: revision + 1,
+      s,
+      next,
+      demo: !!demo,
+      p: p.map(({ key, last, ...a }) => a),
+      logs: [...openings, ...old.logs],
+    });
+  });
+}
+async function movement(a, type, qty) {
+  const user = auth.currentUser,
+    r = ref("items", a.id),
+    event = doc(collection(store, "events"));
+  return runTransaction(store, async (tx) => {
+    const item = (await tx.get(r)).data();
+    if (!item || item.sku !== a.sku || item.price !== a.price)
+      throw Error("conflict");
+    const q = item.q + (type === "Stock in" ? qty : -qty);
+    if (q < 0) throw Error("stock");
+    tx.update(r, { q, last: event.id });
+    tx.set(event, {
+      uid: user.uid,
+      actor: user.email,
+      item: r.id,
+      name: item.name,
+      sku: item.sku,
+      price: item.price,
+      type,
+      qty,
+      time: serverTimestamp(),
+    });
+    return q;
+  });
+}
+async function enrol({ email, name, role }) {
+  await setPersistence(secondary, inMemoryPersistence);
+  const { user } = await createUserWithEmailAndPassword(
+    secondary,
+    email,
+    crypto.randomUUID() + "a9Z!",
+  );
+  try {
+    await setDoc(ref("team", user.uid), {
+      email: user.email,
+      name,
+      role,
+      active: true,
+    });
+  } catch (e) {
+    await user.delete();
+    throw e;
+  } finally {
+    await signOut(secondary);
+  }
+}
+window.cloud = {
+  observe: (fn) => onAuthStateChanged(auth, fn),
+  login: async (email, pw) => {
+    await setPersistence(auth, browserSessionPersistence);
+    await signInWithEmailAndPassword(auth, email, pw);
+  },
+  logout: () => signOut(auth),
+  reset: (email) => sendPasswordResetEmail(auth, email),
+  watch,
+  write,
+  movement,
+  enrol,
+  change: (id, patch) => updateDoc(ref("team", id), patch),
+  remove: (id) => deleteDoc(ref("team", id)),
+};
+window.boot();

@@ -1,0 +1,58 @@
+rules_version = '2';
+service cloud.firestore {
+ match /databases/{database}/documents {
+  function signed(){ return request.auth != null; }
+  function owner(){ return signed() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)); }
+  function member(){ return get(/databases/$(database)/documents/team/$(request.auth.uid)).data; }
+  function admin(){ return owner() || (signed() && member().active && member().role == 'Admin'); }
+  function active(){ return owner() || (signed() && member().active && member().role in ['Staff','Admin']); }
+  match /admins/{id} { allow get: if signed() && request.auth.uid == id; }
+  match /team/{id} {
+   allow get: if signed() && (request.auth.uid == id || admin());
+   allow list: if admin();
+   function valid(){
+    let d=request.resource.data;
+    return d.keys().hasOnly(['name','email','active','role']) && d.name is string && d.name.size()>0 && d.name.size()<=60 &&
+      d.email is string && d.role in ['Staff','Admin'] && d.active is bool &&
+      !exists(/databases/$(database)/documents/admins/$(id)) && id!=request.auth.uid;
+   }
+   allow create: if admin() && valid() && (owner() || request.resource.data.role=='Staff');
+   allow update: if admin() && valid() && resource.data.email==request.resource.data.email &&
+    (owner() || (resource.data.role=='Staff' && request.resource.data.role=='Staff'));
+   allow delete: if admin() && id!=request.auth.uid && (owner() || resource.data.role=='Staff');
+  }
+  match /workspaces/main { allow get: if owner(); }
+  match /private/catalog {
+    allow get: if admin();
+    allow create: if owner() && request.resource.data.revision==1;
+    allow update: if admin() && request.resource.data.revision==resource.data.revision+1;
+  }
+  match /items/{id} {
+    allow read: if active();
+    function movement(){
+      let d=request.resource.data;
+      let path=/databases/$(database)/documents/events/$(d.last);
+      return d.diff(resource.data).affectedKeys().hasOnly(['q','last']) && d.q is int && d.q>=0 &&
+        d.last is string && !exists(path) && getAfter(path).data.item==id;
+    }
+    allow create: if admin();
+    allow delete: if admin() && resource.data.q==0;
+    allow update: if (admin() && request.resource.data.q==resource.data.q) || (active() && movement());
+  }
+  match /events/{eid} {
+    allow read: if signed() && (admin() || (active() && resource.data.uid==request.auth.uid));
+    function validEvent(){
+      let e=request.resource.data;
+      let path=/databases/$(database)/documents/items/$(e.item);
+      let before=get(path).data;
+      let after=getAfter(path).data;
+      return e.keys().hasOnly(['uid','time','item','qty','type','price','sku','name','actor']) &&
+       e.uid==request.auth.uid && e.actor==request.auth.token.email && e.time==request.time &&
+       e.qty is int && e.qty>0 && e.qty<=10000000 && e.type in ['Sale','Stock in','Stock out'] &&
+       e.name==before.name && e.price==before.price && e.sku==before.sku &&
+       after.last==eid && after.q>=0 && after.q==before.q+(e.type=='Stock in'?e.qty:-e.qty);
+    }
+    allow create: if active() && validEvent();
+  }
+ }
+}
