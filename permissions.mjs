@@ -51,6 +51,61 @@ try {
   await deny(getDoc(doc(staff, "workspaces/main")));
   await deny(getDoc(doc(staff, "private/catalog")));
   await deny(getDocs(collection(staff, "team")));
+  const returning = env
+    .authenticatedContext("former", {
+      email: "Former@example.com",
+      email_verified: true,
+    })
+    .firestore();
+  const unverified = env
+    .authenticatedContext("former", {
+      email: "former@example.com",
+      email_verified: false,
+    })
+    .firestore();
+  const email = "former@example.com",
+    path = "staffReturns/" + email;
+  const invite = { name: "Sam", created: serverTimestamp() };
+  const claim = (client, role = "Staff", uid = "former") => {
+    const b = writeBatch(client);
+    b.set(doc(client, "team/" + uid), {
+      name: "Sam",
+      email,
+      role,
+      active: true,
+    });
+    b.delete(doc(client, path));
+    return b.commit();
+  };
+  await deny(claim(returning));
+  await deny(setDoc(doc(staff, path), invite));
+  await ok(setDoc(doc(admin, path), invite));
+  await ok(getDoc(doc(returning, path)));
+  await deny(getDoc(doc(other, path)));
+  await deny(claim(unverified));
+  await deny(claim(returning, "Admin"));
+  await deny(claim(returning, "Staff", "other"));
+  await deny(
+    setDoc(doc(returning, "team/former"), {
+      name: "Sam",
+      email,
+      role: "Staff",
+      active: true,
+    }),
+  );
+  await ok(claim(returning));
+  await ok(updateDoc(doc(admin, "team/former"), { active: false }));
+  await deny(getDocs(collection(returning, "items")));
+  await deny(claim(returning));
+  await ok(updateDoc(doc(admin, "team/former"), { active: true }));
+  await ok(getDocs(collection(returning, "items")));
+  await ok(setDoc(doc(admin, path), invite));
+  await ok(writeCancel());
+  function writeCancel() {
+    const b = writeBatch(admin);
+    b.delete(doc(admin, path));
+    return b.commit();
+  }
   const item = { name: "Tea", sku: "A", q: 5, price: 20 };
   await ok(setDoc(doc(admin, "items/1"), item));
   await deny(

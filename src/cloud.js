@@ -8,6 +8,7 @@ import {
   setPersistence,
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
+  sendEmailVerification,
   inMemoryPersistence,
 } from "firebase/auth";
 import {
@@ -92,6 +93,7 @@ function watch(user, roleChanged, receive, fail) {
       Object.assign(sources, {
         meta: catalog,
         people: collection(store, "team"),
+        returns: collection(store, "staffReturns"),
       });
     for (const [key, target] of Object.entries(sources))
       stop.push(
@@ -136,6 +138,10 @@ function watch(user, roleChanged, receive, fail) {
               p: products,
               logs,
               people: data.people || [],
+              returns: (data.returns || []).map((r) => ({
+                ...r,
+                created: r.created.toMillis(),
+              })),
               history: meta.logs,
             });
           },
@@ -147,9 +153,38 @@ function watch(user, roleChanged, receive, fail) {
   };
   let off;
   getDocFromServer(ref("admins", user.uid))
-    .then((s) => {
+    .then(async (s) => {
       if (closed) return;
       if (s.exists()) return start({ role: "Owner", name: "MG", active: true });
+      const member = ref("team", user.uid),
+        email = user.email?.toLowerCase();
+      if (
+        email &&
+        !email.includes("/") &&
+        !(await getDocFromServer(member)).exists()
+      ) {
+        const pending = ref("staffReturns", email);
+        const request = (await getDocFromServer(pending)).data();
+        if (closed) return;
+        if (request && request.created.toMillis() + 604800000 > Date.now()) {
+          if (!user.emailVerified)
+            return roleChanged({ verification: true, active: false });
+          await user.getIdToken(true);
+          await runTransaction(store, async (tx) => {
+            const existing = await tx.get(member),
+              invite = (await tx.get(pending)).data();
+            if (existing.exists() || !invite || closed) return;
+            tx.set(member, {
+              name: invite.name,
+              email,
+              active: true,
+              role: "Staff",
+            });
+            tx.delete(pending);
+          });
+        }
+      }
+      if (closed) return;
       off = subscribe(
         ref("team", user.uid),
         (s) => start(s.data()).catch(bad),
@@ -341,6 +376,23 @@ window.cloud = {
   movement,
   enrol,
   change: (id, patch) => updateDoc(ref("team", id), patch),
-  remove: (id) => deleteDoc(ref("team", id)),
+  remove: (id) => updateDoc(ref("team", id), { active: false }),
+  verify: () => sendEmailVerification(auth.currentUser),
+  cancelReturn: (email) => deleteDoc(ref("staffReturns", email)),
+  inviteReturn: ({ email, name }) =>
+    setDoc(ref("staffReturns", email), { name, created: serverTimestamp() }),
+  restore: (m, name, role) =>
+    runTransaction(store, async (tx) => {
+      const r = ref("team", m.key),
+        live = (await tx.get(r)).data();
+      if (
+        !live ||
+        live.active ||
+        live.email !== m.email ||
+        live.role !== m.role
+      )
+        throw Error("conflict");
+      tx.update(r, { name, role, active: true });
+    }),
 };
 window.boot();

@@ -887,7 +887,7 @@ function teamPage() {
   app.innerHTML =
     '<div class="row"><div><h1>Team & access</h1><p>Manage who can use this inventory.</p></div>' +
     btn("Add employee", "addEmployee()", "add", "primary") +
-    "</div><br><article><h2>Members</h2><p>New employees use Set or reset password on the sign-in page. Removing access keeps historical activity.</p><br>" +
+    "</div><br><article><h2>Members</h2><p>New employees use Set or reset password on the sign-in page. Removed members stay disabled. Add the same email to restore access.</p><br>" +
     (me.role === "Owner"
       ? '<div class="line row"><b>' +
         esc(current.email) +
@@ -915,6 +915,7 @@ function teamPage() {
           "</div></div>",
       )
       .join("") +
+    pendingReturns() +
     '</article><br><article><h2>Employee sales · All time</h2><p>Gross profit is estimated using current purchase costs. A dash means a product is no longer available.</p><div class="scroll"><table><thead><tr><th>Account</th><th>Movements</th><th>Units sold</th><th>Revenue</th><th>Est. gross profit</th></tr></thead><tbody>' +
     [...report]
       .map(
@@ -942,23 +943,104 @@ function roles(v) {
     v,
   );
 }
+function pendingReturns() {
+  if (!db.returns?.length) return "";
+  return (
+    "<br><h2>Staff reinstatements</h2><p>Returning employees sign in with their existing account. No email is sent automatically.</p>" +
+    db.returns
+      .map(
+        (r, i) =>
+          `<div class="line row"><div><b>${esc(r.name)}</b><small>${esc(r.key)}</small></div><span>${r.created + 604800000 <= Date.now() ? "Expired" : "Pending until " + date(r.created + 604800000)}</span>${btn("Cancel", "cancelReturn(" + i + ")", "", "small")}</div>`,
+      )
+      .join("")
+  );
+}
+function cancelReturn(i) {
+  const email = db.returns[i].key;
+  if (confirm("Cancel staff reinstatement for " + email + "?"))
+    perform(() => cloud.cancelReturn(email), "Reinstatement cancelled");
+}
 function addEmployee() {
   modal(
     "Add employee",
     field("Full name", "name") +
       field("Work email", "email", "", "email") +
       roles("Staff") +
-      "<p>Use a new email address. The employee sets their own password on the sign-in page. Admins can see costs, edit products and manage staff.</p>",
-    (o) => {
-      if (!o.name) return (err.textContent = "Enter a name.");
-      if (!confirm("Create " + o.role + " access for " + o.email + "?")) return;
-      perform(
-        () => cloud.enrol(o),
-        "Added. Ask them to use Set or reset password.",
-      );
+      "<p>Use the same email to restore a former employee. New employees set their password from the sign-in page.</p>",
+    async (o) => {
+      o.email = o.email.toLowerCase();
+      if (!o.name || o.email.includes("/") || o.email.length > 254)
+        return (err.textContent = "Check name and email.");
+      const matches = db.people.filter(
+          (m) => m.email.toLowerCase() === o.email,
+        ),
+        m = matches[0];
+      if (
+        o.email === current.email.toLowerCase() ||
+        matches.length > 1 ||
+        m?.active
+      )
+        return (err.textContent =
+          "This account is already on the team. Check Members.");
+      if (m) {
+        if (me.role !== "Owner" && m.role !== "Staff")
+          return (err.textContent = "Only the owner can restore this account.");
+        if (
+          confirm(
+            "Restore " +
+              m.email +
+              " as " +
+              o.role +
+              "? Their password and history stay unchanged.",
+          )
+        )
+          perform(
+            () => cloud.restore(m, o.name, o.role),
+            "Access restored. They can sign in now.",
+          );
+        return;
+      }
+      if (db.returns?.some((r) => r.key === o.email)) return returnDialog(o);
+      if (!confirm("Add " + o.email + " as " + o.role + "?")) return;
+      const status = await perform(async () => {
+        try {
+          await cloud.enrol(o);
+        } catch (e) {
+          if (e.code === "auth/email-already-in-use") return "registered";
+          throw e;
+        }
+      }, "Added. Ask them to use Set or reset password.");
+      if (status === "registered") {
+        toast.hidden = true;
+        returnDialog(o);
+      }
     },
-    "Create account",
+    "Continue",
   );
+}
+function returnDialog(o) {
+  modal(
+    "Restore staff access",
+    "<p>" +
+      esc(o.email) +
+      " already has a login. Allow this verified account to rejoin as Staff within 7 days? They must sign in again. No password changes or automatic emails.</p><p>Only the owner can promote a restored member to Admin afterwards.</p>",
+    () =>
+      perform(
+        () => cloud.inviteReturn(o),
+        "Pending. Ask the employee to sign in again.",
+      ),
+    "Restore as Staff",
+  );
+}
+async function verifyReturn(button) {
+  button.disabled = true;
+  try {
+    await cloud.verify();
+    button.textContent = "Check your inbox, verify and sign in again.";
+  } catch {
+    button.disabled = false;
+    $("message").textContent = "Could not send verification. Try again later.";
+  }
 }
 function manage(i) {
   const m = db.people[i];
@@ -997,7 +1079,7 @@ function manage(i) {
       confirm(
         "Remove " +
           m.email +
-          " from this team? Firebase sign-in remains. Use Disable for temporary suspension.",
+          " from active staff? They will be disabled. Add the same email to restore access.",
       )
     )
       perform(() => cloud.remove(m.key), "Access removed");
@@ -1039,6 +1121,14 @@ window.boot = () =>
             ? "Loading inventory…"
             : "Access inactive. Contact the workspace owner.",
         );
+        if (m?.verification) {
+          $("message").textContent =
+            "Verify your email to restore staff access. After verification, sign out and sign in again.";
+          app.firstElementChild.insertAdjacentHTML(
+            "beforeend",
+            '<button onclick="verifyReturn(this)">Send verification email</button>',
+          );
+        }
       },
       (data) => {
         if (session === id) receive(data);
@@ -1066,14 +1156,14 @@ async function perform(action, msg) {
   try {
     const result = await action();
     if (id === session) {
-      notice(msg);
+      if (result !== "registered") notice(msg);
       return result;
     }
   } catch (e) {
     if (id === session)
       notice(
         e.code === "auth/email-already-in-use"
-          ? "Email already registered. Use an existing member or a new address."
+          ? "Email already registered. Check Team for restore options."
           : e.message === "stock"
             ? "Not enough stock."
             : e.message === "conflict"
