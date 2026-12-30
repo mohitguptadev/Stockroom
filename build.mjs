@@ -20,5 +20,5 @@ await build({
   minify: true,
   outfile: "dist/cloud.js",
 });
-for (const f of ["index.html", "inventory.js", "style.css"])
+for (const f of ["index.html", "stockroom.svg", "inventory.js", "style.css"])
   await copyFile("src/" + f, "dist/" + f);
