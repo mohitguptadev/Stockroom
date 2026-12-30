@@ -419,3 +419,169 @@ select:focus {
     overflow-wrap: anywhere;
   }
 }
+.themeBtn {
+  width: 37px;
+  height: 37px;
+  padding: 0;
+  border-radius: 50%;
+}
+header:has(> .themeBtn) {
+  justify-content: flex-end;
+}
+.af,
+.tabs,
+.range {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.af {
+  justify-content: space-between;
+  padding-top: 18px;
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+}
+.tabs button {
+  font-size: 13px;
+  border-radius: 30px;
+  padding: 9px 14px;
+}
+.tabs [aria-pressed="true"] {
+  background: #282a31;
+  border-color: #282a31;
+  color: white;
+}
+.range label {
+  margin: 0;
+  color: inherit;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.range input {
+  margin: 0;
+  width: auto;
+  padding: 8px;
+}
+#actTotal {
+  font-size: 13px;
+  margin: 14px 0 0;
+}
+.dark {
+  color-scheme: dark;
+  background: #101317;
+}
+.dark body {
+  background: #101317;
+  color: #f2f3f7;
+  --line: #333a46;
+  --accent: #fc6b34;
+}
+.dark :is(header, article, dialog) {
+  background: #1b1f26;
+  color: #f2f3f7;
+}
+.dark :is(button, input, select) {
+  background: #252a33;
+  border-color: #434b59;
+  color: #eef1f8;
+}
+.dark :is(button:hover, tr:hover) {
+  background: #2e3540;
+}
+.dark :is(.primary, .tabs [aria-pressed="true"]) {
+  background: #ff8658;
+  color: #24150e;
+  border-color: #ff8658;
+}
+.dark :is(.bare, nav button) {
+  background: none;
+  color: #c8cfdb;
+  border-color: transparent;
+}
+.dark :is(.orange, .active, nav .active) {
+  color: #ff996e;
+  background: #412b24;
+}
+.dark :is(p, small, footer, .muted, .range label) {
+  color: #b5c0d1;
+}
+.dark :is(td, th) {
+  border-color: var(--line);
+}
+.dark th,
+.dark .thumb {
+  background: #242a33;
+  color: #cbd2df;
+}
+.dark .chart text {
+  fill: #bec7d6;
+}
+.dark .chart path[stroke-dasharray] {
+  stroke: #414957;
+}
+.dark #tip,
+.dark #toast {
+  background: #ecf0f6;
+  color: #101317;
+}
+.dark .login p[role="alert"] {
+  color: #ffb2a1;
+}
+.dark .tag {
+  background: #133e34;
+  color: #92edca;
+}
+.dark .warn {
+  background: #45321d;
+  color: #ffd68e;
+}
+.dark .bad {
+  background: #48272d;
+  color: #ffb2af;
+}
+@media (max-width: 650px) {
+  header > .flex {
+    gap: 4px;
+  }
+  .brand {
+    font-size: 19px;
+    gap: 5px;
+  }
+  .range {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+  .range label {
+    display: block;
+    min-width: 0;
+  }
+  .range input {
+    margin-top: 5px;
+    width: 100%;
+    min-width: 0;
+  }
+  .tabs {
+    gap: 5px;
+  }
+  .tabs button {
+    font-size: 12px;
+    padding: 8px 10px;
+  }
+  .range button {
+    justify-self: start;
+    padding-left: 0;
+  }
+  .af {
+    gap: 12px;
+  }
+  .tools {
+    width: 100%;
+  }
+  .tools input {
+    flex: 1;
+    min-width: 110px;
+  }
+}

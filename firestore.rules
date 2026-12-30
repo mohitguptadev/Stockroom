@@ -41,12 +41,19 @@ service cloud.firestore {
   }
   match /events/{eid} {
     allow read: if signed() && (admin() || (active() && resource.data.uid==request.auth.uid));
+    function validDate(){
+      let day=request.resource.data.day;
+      return day is int && day>=0 && day<=request.time.toMillis() && (day+19800000)%86400000==0;
+    }
+    allow update: if admin() && validDate() &&
+     request.resource.data.diff(resource.data).affectedKeys().hasOnly(['day','editedBy','editedAt']) &&
+     request.resource.data.editedAt==request.time && request.resource.data.editedBy==request.auth.token.email;
     function validEvent(){
       let e=request.resource.data;
       let path=/databases/$(database)/documents/items/$(e.item);
       let before=get(path).data;
       let after=getAfter(path).data;
-      return e.keys().hasOnly(['uid','time','item','qty','type','price','sku','name','actor']) &&
+      return e.keys().hasOnly(['uid','time','item','qty','type','price','sku','name','actor','day']) && (!('day' in e) || validDate()) &&
        e.uid==request.auth.uid && e.actor==request.auth.token.email && e.time==request.time &&
        e.qty is int && e.qty>0 && e.qty<=10000000 && e.type in ['Sale','Stock in','Stock out'] &&
        e.name==before.name && e.price==before.price && e.sku==before.sku &&

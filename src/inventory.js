@@ -29,16 +29,18 @@ const money = (n) =>
     "₹" + n.toLocaleString("en-IN", { maximumFractionDigits: 2 }),
   day = (n) => {
     let d = new Date();
-    d.setDate(d.getDate() - n);
+    d.setTime(d.getTime() - n * 86400000);
     return d;
   },
   date = (d) =>
     new Date(d).toLocaleDateString("en-IN", {
+      timeZone: "Asia/Kolkata",
       day: "numeric",
       month: "short",
       year: "numeric",
     });
 function go(p, f = "") {
+  resetActivity();
   page = p;
   filter = f;
   query = "";
@@ -94,7 +96,7 @@ function series(n) {
   return dates.map((d) => ({
     d,
     y: sum(db.logs, (l) =>
-      l.type == "Sale" && date(l.time) == d ? l.total : 0,
+      l.type == "Sale" && date(l.day ?? l.time) == d ? l.total : 0,
     ),
   }));
 }
@@ -136,7 +138,9 @@ function dashboard() {
         "#dcf8ef",
         money(sales.at(-1).y),
         sum(db.logs, (l) =>
-          l.type == "Sale" && date(l.time) == date(Date.now()) ? l.qty : 0,
+          l.type == "Sale" && date(l.day ?? l.time) == date(Date.now())
+            ? l.qty
+            : 0,
         ) + " units sold",
       ],
       [
@@ -300,14 +304,26 @@ const status = (a) =>
 const supplier = (a) => db.s.find((b) => b.id == a.sid)?.name || "Unassigned";
 function records() {
   if (page == "Activity")
-    return db.logs.map((l) => [
+    return selectedLogs().map((l) => [
       esc(l.name),
       esc(l.sku),
       esc(l.actor || "Legacy"),
-      l.type,
+      movementName(l.type),
       l.qty,
       l.total == null ? "—" : money(l.total),
-      new Date(l.time).toLocaleString("en-IN"),
+      date(l.day ?? l.time) +
+        (l.editedBy ? "<small>Edited by " + esc(l.editedBy) + "</small>" : ""),
+      ...(admin
+        ? [
+            btn(
+              "Edit date",
+              "editDate(" + db.logs.indexOf(l) + ")",
+              "",
+              "small",
+            ),
+          ]
+        : []),
+      savedTime(l.time),
     ]);
   if (page == "Suppliers")
     return db.s.map((a) => [
@@ -341,20 +357,34 @@ function records() {
     ]);
 }
 function rows() {
-  let rs = records().filter((r) =>
-    r.some((v) =>
-      String(v)
-        .replace(/<[^>]+>/g, "")
-        .toLowerCase()
-        .includes(esc(query.toLowerCase())),
-    ),
-  );
+  let rs =
+    page === "Activity"
+      ? records()
+      : records().filter((r) =>
+          r.some((v) =>
+            String(v)
+              .replace(/<[^>]+>/g, "")
+              .toLowerCase()
+              .includes(esc(query.toLowerCase())),
+          ),
+        );
+  if (page === "Activity") {
+    const list = selectedLogs();
+    $("actTotal").textContent =
+      fromDay && toDay && fromDay > toDay
+        ? "From date must be before or equal to To date."
+        : list.length +
+          " entries · " +
+          sum(list, (l) => l.qty) +
+          " units moved · Sales " +
+          money(sum(list, (l) => (l.type === "Sale" ? l.total : 0)));
+  }
   $("bodyRows").innerHTML =
     rs
       .map(
         (r) => "<tr>" + r.map((v) => "<td>" + v + "</td>").join("") + "</tr>",
       )
-      .join("") || '<tr><td colspan="7">No matching records</td></tr>';
+      .join("") || '<tr><td colspan="9">No matching records</td></tr>';
 }
 function render() {
   let home = page == "Dashboard",
@@ -371,6 +401,7 @@ function render() {
       .map((k) => btn(k, "go('" + k + "')", k, k == page ? "active" : ""))
       .join("") +
     '</nav><div class="flex">' +
+    themeButton() +
     btn("", "go('Inventory','Low stock')", "bell", "bare") +
     btn(esc(me.name.slice(0, 2).toUpperCase()), "settings()", "", "avatar") +
     "</div>";
@@ -382,6 +413,7 @@ function render() {
     (home
       ? new Date().toLocaleDateString("en-IN", {
           weekday: "long",
+          timeZone: "Asia/Kolkata",
           day: "numeric",
           month: "long",
           year: "numeric",
@@ -426,7 +458,9 @@ function render() {
           .join("") +
         "</select>") +
     (admin ? btn("Export", "csv()", "down") : "") +
-    '</div></div><div class="scroll"><table><thead><tr>' +
+    "</div></div>" +
+    (act ? activityTools() : "") +
+    '<div class="scroll"><table><thead><tr>' +
     (sup
       ? ["Supplier", "Phone", "Products", "Actions"]
       : act
@@ -437,7 +471,9 @@ function render() {
             "Movement",
             "Units",
             "Value",
-            "Date & time",
+            "Transaction date",
+            ...(admin ? ["Action"] : []),
+            "Recorded (IST)",
           ]
         : [
             "Product",
@@ -609,9 +645,10 @@ function move(id) {
       select(
         "Movement",
         "type",
-        ["Stock in", "Sale", "Stock out"].map((v) => [v, v]),
+        ["Stock in", "Sale", "Stock out"].map((v) => [v, movementName(v)]),
       ) +
       field("Units", "qty", 1, "number") +
+      dateField(Date.now()) +
       "<p>Sales reduce stock and count towards revenue. Use stock out for damage or transfers.</p>",
     (o) => {
       let a = db.p.find((a) => a.id == o.pid),
@@ -620,26 +657,46 @@ function move(id) {
         return (err.textContent =
           "Enter a positive quantity within available stock.");
       if (!Number.isInteger(n) || n < 1) return;
-      perform(() => cloud.movement(a, o.type, n), "Stock movement recorded");
+      const dayValue = parseDay(o.date);
+      if (dayValue == null)
+        return (err.textContent = "Choose today or an earlier date.");
+      perform(
+        () => cloud.movement(a, o.type, n, dayValue),
+        "Stock movement recorded",
+      );
     },
     "Confirm movement",
   );
 }
 function csv() {
+  if (page === "Activity" && !selectedLogs().length)
+    return notice("No matching entries to export");
   let data =
     page == "Suppliers"
       ? [["Supplier", "Phone"], ...db.s.map((a) => [a.name, a.phone])]
       : page == "Activity"
         ? [
-            ["Date", "Product", "SKU", "Employee", "Type", "Quantity", "INR"],
-            ...db.logs.map((l) => [
-              new Date(l.time).toISOString(),
+            [
+              "Transaction date",
+              "Recorded (IST)",
+              "Product",
+              "SKU",
+              "Employee",
+              "Type",
+              "Quantity",
+              "INR",
+              "Date edited by",
+            ],
+            ...selectedLogs().map((l) => [
+              dayKey(l.day ?? l.time),
+              savedTime(l.time),
               l.name,
               l.sku,
               l.actor || "Legacy",
-              l.type,
+              movementName(l.type),
               l.qty,
               l.total?.toFixed(2) ?? "",
+              l.editedBy || "",
             ]),
           ]
         : [
@@ -719,7 +776,7 @@ function notice(msg) {
 function lock() {
   dlg.close();
   dlg.innerHTML = "";
-  head.innerHTML = "";
+  head.innerHTML = themeButton();
   head.inert = app.inert = false;
   app.innerHTML =
     '<article class="login"><strong>Stockroom</strong><p id="message" role="alert"></p></article>';
@@ -728,6 +785,7 @@ function lock() {
   busy = false;
   query = filter = "";
   page = "Dashboard";
+  resetActivity();
 }
 function loginScreen() {
   lock();
@@ -1014,4 +1072,152 @@ async function perform(action, msg) {
       if (next && db) receive(next);
     }
   }
+}
+let movementFilter = "",
+  fromDay = "",
+  toDay = "";
+function resetActivity() {
+  movementFilter = fromDay = toDay = "";
+}
+const dayKey = (ms) => new Date(ms + 19800000).toISOString().slice(0, 10);
+const savedTime = (ms) =>
+  new Date(ms).toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    dateStyle: "medium",
+    timeStyle: "short",
+  });
+function parseDay(value) {
+  const ms = Date.parse(value + "T00:00:00+05:30");
+  return Number.isFinite(ms) &&
+    ms >= 0 &&
+    ms <= Date.now() &&
+    dayKey(ms) === value
+    ? ms
+    : null;
+}
+function dateField(ms) {
+  return (
+    '<label>Transaction date (IST)<input name="date" type="date" required min="1970-01-02" max="' +
+    dayKey(Date.now()) +
+    '" value="' +
+    dayKey(ms) +
+    '"></label>'
+  );
+}
+function editDate(i) {
+  if (!admin) return;
+  const row = db.logs[i],
+    revision = db.revision;
+  modal(
+    "Edit transaction date",
+    "<p>" +
+      esc(row.name) +
+      " · " +
+      movementName(row.type) +
+      " · " +
+      row.qty +
+      " units</p>" +
+      dateField(row.day ?? row.time) +
+      "<p>Recorded " +
+      savedTime(row.time) +
+      " IST. This changes reporting dates only. Stock stays the same.</p>",
+    (o) => {
+      const dayValue = parseDay(o.date);
+      if (dayValue == null)
+        return (err.textContent = "Choose today or an earlier date.");
+      if (dayKey(row.day ?? row.time) === o.date) return dlg.close();
+      perform(
+        () => cloud.changeDate(row, dayValue, revision),
+        "Transaction date updated",
+      );
+    },
+    "Save date",
+  );
+}
+const movementName = (t) => (t === "Stock in" ? "Purchase (Stock in)" : t);
+function selectedLogs() {
+  const term = query.toLowerCase().trim();
+  return db.logs.filter((l) => {
+    const key = dayKey(l.day ?? l.time);
+    return (
+      (!movementFilter || movementFilter === l.type) &&
+      (!fromDay || key >= fromDay) &&
+      (!toDay || key <= toDay) &&
+      [
+        l.name,
+        l.sku,
+        l.actor || "Legacy",
+        movementName(l.type),
+        date(l.day ?? l.time),
+        l.qty,
+        l.total,
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(term)
+    );
+  });
+}
+function activityTools() {
+  return (
+    '<div class="af"><div class="tabs">' +
+    ["", "Sale", "Stock in", "Stock out", "Opening"]
+      .map(
+        (t) =>
+          '<button type="button" aria-pressed="' +
+          (movementFilter === t) +
+          '" data-type="' +
+          t +
+          '" onclick="pickMovement(this)">' +
+          (t === "Stock in"
+            ? "Purchases"
+            : t === "Sale"
+              ? "Sales"
+              : t || "All") +
+          "</button>",
+      )
+      .join("") +
+    '</div><div class="range"><label>From<input type="date" value="' +
+    fromDay +
+    '" onchange="fromDay=this.value;rows()"></label><label>To<input type="date" value="' +
+    toDay +
+    '" onchange="toDay=this.value;rows()"></label><button class="bare small" onclick="resetActivity();query=\'\';render()">Clear filters</button></div></div><p role="status" id="actTotal"></p>'
+  );
+}
+function pickMovement(el) {
+  movementFilter = el.dataset.type;
+  for (const b of el.parentNode.children)
+    b.setAttribute("aria-pressed", b === el);
+  rows();
+}
+let dark = false;
+try {
+  dark = localStorage.getItem("stockroom-theme") === "dark";
+} catch {}
+function applyTheme() {
+  document.documentElement?.classList.toggle("dark", dark);
+}
+applyTheme();
+function themeButton() {
+  const label = dark ? "Switch to light mode" : "Switch to dark mode";
+  return (
+    '<button class="themeBtn" title="' +
+    label +
+    '" aria-label="' +
+    label +
+    '" onclick="toggleTheme(this)"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
+    (dark
+      ? '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/>'
+      : '<path d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/>') +
+    "</svg></button>"
+  );
+}
+function toggleTheme(b) {
+  dark = !dark;
+  applyTheme();
+  try {
+    localStorage.setItem("stockroom-theme", dark ? "dark" : "light");
+  } catch {}
+  b.outerHTML = themeButton();
+  document.querySelector(".themeBtn").focus();
 }

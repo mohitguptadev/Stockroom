@@ -79,7 +79,29 @@ try {
   await deny(move("wrong", 4));
   await deny(move("impersonation", 3, { uid: "other" }));
   await deny(move("negative", -1, { qty: 6 }));
-  await ok(move("sale", 3));
+  const date = Date.parse("2025-01-01T00:00:00+05:30");
+  await deny(move("future", 3, { day: date + 86400000 * 100000 }));
+  await deny(move("invalid", 3, { day: date + 1 }));
+  await ok(move("sale", 3, { day: date }));
+  const change = {
+    day: date - 86400000,
+    editedAt: serverTimestamp(),
+    editedBy: "admin@example.com",
+  };
+  await deny(
+    updateDoc(doc(staff, "events/sale"), {
+      ...change,
+      editedBy: "staff@example.com",
+    }),
+  );
+  await deny(updateDoc(doc(admin, "events/sale"), { ...change, qty: 4 }));
+  await deny(
+    updateDoc(doc(admin, "events/sale"), {
+      ...change,
+      day: date + 86400000 * 100000,
+    }),
+  );
+  await ok(updateDoc(doc(admin, "events/sale"), change));
   await ok(
     getDocs(query(collection(staff, "events"), where("uid", "==", "staff"))),
   );

@@ -111,10 +111,14 @@ function watch(user, roleChanged, receive, fail) {
               .map((l) => ({
                 ...l,
                 time: l.time.toMillis(),
+                editedAt: l.editedAt?.toMillis() || null,
                 total: l.type === "Sale" ? l.qty * l.price : null,
               }))
-              .concat(meta.logs)
-              .sort((a, b) => b.time - a.time);
+              .concat(meta.logs.map((l, i) => ({ ...l, legacyIndex: i })))
+              .sort(
+                (a, b) =>
+                  (b.day ?? b.time) - (a.day ?? a.time) || b.time - a.time,
+              );
             receive({
               ...meta,
               p: products,
@@ -187,7 +191,7 @@ async function write(state, previous) {
     });
   });
 }
-async function movement(a, type, qty) {
+async function movement(a, type, qty, day) {
   const user = auth.currentUser,
     r = ref("items", a.id),
     event = doc(collection(store, "events"));
@@ -207,6 +211,7 @@ async function movement(a, type, qty) {
       price: item.price,
       type,
       qty,
+      day,
       time: serverTimestamp(),
     });
     return q;
@@ -233,7 +238,35 @@ async function enrol({ email, name, role }) {
     await signOut(secondary);
   }
 }
+async function changeDate(row, day, revision) {
+  const editedBy = auth.currentUser.email;
+  const old = row.legacyIndex != null;
+  const target = old ? catalog : ref("events", row.key);
+  return runTransaction(store, async (tx) => {
+    const data = (await tx.get(target)).data();
+    if (old) {
+      if (
+        data.revision !== revision ||
+        data.logs[row.legacyIndex]?.time !== row.time
+      )
+        throw Error("conflict");
+      const logs = data.logs.slice();
+      logs[row.legacyIndex] = {
+        ...logs[row.legacyIndex],
+        day,
+        editedBy,
+        editedAt: Date.now(),
+      };
+      tx.update(target, { logs, revision: revision + 1 });
+    } else {
+      if (data.day !== row.day || data.time.toMillis() !== row.time)
+        throw Error("conflict");
+      tx.update(target, { day, editedBy, editedAt: serverTimestamp() });
+    }
+  });
+}
 window.cloud = {
+  changeDate,
   observe: (fn) => onAuthStateChanged(auth, fn),
   login: async (email, pw) => {
     await setPersistence(auth, browserSessionPersistence);

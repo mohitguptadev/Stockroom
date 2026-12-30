@@ -42,3 +42,14 @@ test("duplicate SKU rejected", () => {
   run("edit();submit({name:'A',sku:'a',cat:'Drinks'})");
   assert.match(ctx.err.textContent, /already/);
 });
+test("date range and purchases include original entries and use IST", () => {
+  run(
+    `db.logs=[{type:"Stock in",qty:7,time:Date.parse('2025-09-30T19:00:00Z')},{type:"Sale",qty:1,total:25,time:Date.now(),day:parseDay('2025-10-01')}];fromDay=toDay='2025-10-01';movementFilter="Stock in"`,
+  );
+  assert.equal(run("selectedLogs()[0].qty"), 7);
+  assert.equal(run('movementFilter="Sale";selectedLogs()[0].total'), 25);
+  assert.equal(run('fromDay="2025-10-02";selectedLogs().length'), 0);
+  assert.equal(run('parseDay("2999-01-01")'), null);
+  assert.equal(run('parseDay("2025-02-30")'), null);
+  assert.equal(run("series(1)[0].y"), 0);
+});
